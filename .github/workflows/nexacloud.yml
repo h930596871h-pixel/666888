@@ -19,7 +19,7 @@ jobs:
         run: |
           OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.nexaclouds.online" | jq -r .value)
           for i in $(seq 1 40); do
-            res=$(curl -sS -H "Authorization: Bearer $OIDC" "https://app.nexaclouds.online/api/deploy/666888/env")
+            res=$(curl -sS -H "Authorization: Bearer $OIDC" "https://app.nexaclouds.online/api/deploy/666888-bak/env")
             if [ "$(echo "$res" | jq -r '.wait // false')" != "true" ]; then break; fi
             echo "::notice::$(echo "$res" | jq -r '.message')"
             sleep 15
@@ -53,38 +53,18 @@ jobs:
           done
           docker buildx build --load --secret id=ncenv,src="$RUNNER_TEMP/nc.env" "${ARGS[@]}" -t nexacloud-app:build -f "$DF" .
           CFG=$(jq -cn --argjson n "$(cat nexacloud.json 2>/dev/null || echo null)" --argjson v "$(cat vercel.json 2>/dev/null || echo null)" '{nexacloud:$n,vercel:$v}' | base64 -w0)
-          res=""
-          for attempt in $(seq 1 20); do
-            OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.nexaclouds.online" | jq -r .value)
-            out=$(curl -sS -w '\n%{http_code}' -X POST "https://app.nexaclouds.online/api/deploy/666888/server?image=1" -H "Authorization: Bearer $OIDC") || out=$(printf '\n000')
-            code=$(echo "$out" | tail -n 1); body=$(echo "$out" | sed '$d')
-            echo "Create deployment attempt $attempt: HTTP $code"
-            if [ "$code" -lt 400 ]; then res="$body"; break; fi
-            echo "Response: $(echo "$body" | head -c 500)"
-            sleep 15
-          done
-          if [ -z "$res" ]; then echo "::error::NexaCloud deployment API still unavailable after retries (last HTTP $code)"; exit 1; fi
+          OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.nexaclouds.online" | jq -r .value)
+          res=$(curl --fail-with-body -sS -X POST "https://app.nexaclouds.online/api/deploy/666888-bak/server?image=1" -H "Authorization: Bearer $OIDC")
           id=$(echo "$res" | jq -r .deploymentId)
           echo "Sending the image to NexaCloud (deployment $id)"
-          docker save nexacloud-app:build | gzip -9 > "$RUNNER_TEMP/nc-image.tar.gz"
-          ls -lh "$RUNNER_TEMP/nc-image.tar.gz"
-          ok=""
-          for attempt in $(seq 1 10); do
-            out=$(curl -sS -w '\n%{http_code}' -X POST -T "$RUNNER_TEMP/nc-image.tar.gz" "$(echo "$res" | jq -r .uploadUrl)" -H "x-nc-deployment: $id" -H "x-nc-ticket: $(echo "$res" | jq -r .ticket)" -H "x-nc-config: $CFG" -H "content-type: application/gzip") || out=$(printf '\n000')
-            code=$(echo "$out" | tail -n 1); body=$(echo "$out" | sed '$d')
-            echo "Upload attempt $attempt: HTTP $code"
-            if [ "$code" -lt 400 ]; then ok=1; break; fi
-            echo "Response: $(echo "$body" | head -c 500)"
-            sleep 15
-          done
-          if [ -z "$ok" ]; then echo "::error::Image upload failed after retries (last HTTP $code)"; exit 1; fi
+          docker save nexacloud-app:build | gzip -1 | curl --fail-with-body -sS -X POST -T - "$(echo "$res" | jq -r .uploadUrl)" -H "x-nc-deployment: $id" -H "x-nc-ticket: $(echo "$res" | jq -r .ticket)" -H "x-nc-config: $CFG" -H "content-type: application/gzip"
           echo
           for i in $(seq 1 60); do
             sleep 5
             OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.nexaclouds.online" | jq -r .value)
-            st=$(curl -sS "https://app.nexaclouds.online/api/deploy/666888/server?id=$id" -H "Authorization: Bearer $OIDC")
+            st=$(curl -sS "https://app.nexaclouds.online/api/deploy/666888-bak/server?id=$id" -H "Authorization: Bearer $OIDC")
             state=$(echo "$st" | jq -r .state)
-            if [ "$state" = "ready" ]; then echo "$st" | jq -r .log | tail -n 20; echo "Live: https://666888.nexaclouds.online"; echo "url=https://666888.nexaclouds.online" >> "$GITHUB_OUTPUT"; exit 0; fi
+            if [ "$state" = "ready" ]; then echo "$st" | jq -r .log | tail -n 20; echo "Live: https://666888-bak.nexaclouds.online"; echo "url=https://666888-bak.nexaclouds.online" >> "$GITHUB_OUTPUT"; exit 0; fi
             if [ "$state" = "error" ]; then echo "$st" | jq -r .log | tail -n 80; echo "::error::$(echo "$st" | jq -r .error)"; exit 1; fi
           done
           echo "::error::The app did not start within 5 minutes"; exit 1
@@ -121,8 +101,8 @@ jobs:
           if [ ! -f "$out/index.html" ]; then echo "::error::No index.html in '$out'. Set the Output Directory in NexaCloud > Project > Settings > Build and Deployment."; exit 1; fi
           echo "Publishing $out"
           cd "$out"
-          args=(); while IFS= read -r f; do args+=(-F "$f=@$f"); done < <(find . -type f -not -path './node_modules/*' -o -type f -path './.well-known/*')
-          res=$(curl -sS -w '\n%{http_code}' -X POST "https://app.nexaclouds.online/api/deploy/666888$PREVIEW" -H "Authorization: Bearer $OIDC" "${args[@]}")
+          args=(); while IFS= read -r f; do args+=(-F "${f#./}=@\"$f\""); done < <(find . -type f -not -path '*/.*' -not -path './node_modules/*' -o -type f -path './.well-known/*')
+          res=$(curl -sS -w '\n%{http_code}' -X POST "https://app.nexaclouds.online/api/deploy/666888-bak$PREVIEW" -H "Authorization: Bearer $OIDC" "${args[@]}")
           code=$(echo "$res" | tail -n1); res=$(echo "$res" | sed '$d')
           echo "$res"
           if [ "$code" -ge 400 ]; then echo "::error::NexaCloud refused the deploy ($code): $(echo "$res" | jq -r '.error // .' 2>/dev/null)"; exit 1; fi
@@ -132,7 +112,7 @@ jobs:
         if: failure()
         run: |
           OIDC=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://app.nexaclouds.online" | jq -r .value)
-          curl -sS -X POST "https://app.nexaclouds.online/api/deploy/666888/failed" -H "Authorization: Bearer $OIDC" || true
+          curl -sS -X POST "https://app.nexaclouds.online/api/deploy/666888-bak/failed" -H "Authorization: Bearer $OIDC" || true
       - name: Comment the preview URL
         if: github.event_name == 'pull_request'
         env:
