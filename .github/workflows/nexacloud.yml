@@ -2,7 +2,6 @@ name: Deploy NexaCloud
 on:
   push:
     branches: [main]
-  workflow_dispatch:
   pull_request:
   repository_dispatch:
     types: [nexacloud-redeploy]
